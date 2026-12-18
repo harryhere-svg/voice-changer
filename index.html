@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Voice changer: male to female</title>
+<meta name="claude:search" content="A voice changer that turns a male voice into a female-sounding voice. Upload or record audio, pick a preset or adjust pitch and formant sliders, compare before and after waveforms, play both and download the result as a WAV file. Works like a pitch shifter or vocal transformer with formant correction.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff6f9,#170a10);--ink:light-dark(#2a0e1a,#fbe7ef);--band:light-dark(#8e1240,#5c0b2a);--card:light-dark(#ffffff,#24101a);--line:light-dark(#f0cfdc,#4a2233);--acc:#ffb703;--soft:light-dark(#7b5566,#c9a3b3)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Sora,system-ui,sans-serif;overflow-x:clip}
+button,select,input{font:inherit}
+button{min-height:44px;padding:0 18px;border-radius:999px;border:2px solid var(--band);background:var(--card);color:var(--ink);font-weight:600;cursor:pointer}
+button.main{background:var(--band);color:#fff}
+button:disabled{opacity:.45;cursor:not-allowed}
+:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.wrap{max-width:1100px;margin:0 auto;padding:0 18px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+header{background:var(--band);color:#fff;padding:28px 0 26px}
+h1{font-size:clamp(30px,5vw,46px);line-height:1.05;margin:0 0 6px;font-weight:700}
+header p{margin:0 0 18px;opacity:.9;max-width:62ch}
+.stage{background:#00000033;border-radius:18px;padding:12px}
+canvas{display:block;width:100%;height:clamp(150px,26vw,240px)}
+.legend{display:flex;gap:18px;flex-wrap:wrap;font-size:14px;padding:6px 4px 0}
+.legend i{display:inline-block;width:14px;height:4px;border-radius:2px;margin-right:6px;vertical-align:middle}
+#status{font-size:14px;padding:4px;min-height:1.6em}
+</style>
+<header>
+  <div class="wrap">
+    <h1>Male to female voice changer</h1>
+    <p>Raises the pitch and moves the vocal formants up, so a deeper voice sounds lighter and more feminine without the chipmunk effect.</p>
+    <div class="stage">
+      <canvas id="wave"></canvas>
+      <div class="legend"><span><i style="background:#ffffff66"></i>Original</span><span><i style="background:var(--acc)"></i>Changed</span></div>
+      <div id="status">Load a voice recording to start.</div>
+    </div>
+  </div>
+</header>
+
+<style>
+main{padding:26px 0 40px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:18px}
+section{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:20px}
+h2{font-size:20px;margin:0 0 12px}
+.drop{border:2px dashed var(--line);border-radius:14px;padding:20px;text-align:center;cursor:pointer}
+.drop.over{border-color:var(--acc)}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:12px}
+label{display:block;font-weight:600;margin-top:14px}
+label span{float:right;font-weight:400;color:var(--soft)}
+input[type=range]{width:100%;accent-color:var(--band);height:32px}
+select{width:100%;min-height:44px;font-size:16px;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--ink);padding:0 10px}
+.note{font-size:13px;color:var(--soft);margin:10px 0 0}
+.chk{display:flex;gap:8px;align-items:center;font-weight:400}
+progress{width:100%;height:10px;accent-color:var(--band)}
+</style>
+<main class="wrap">
+  <div class="grid">
+    <section>
+      <h2>1. Your voice</h2>
+      <div class="drop" id="drop" tabindex="0" role="button">Drop an audio file here or <u>choose a file</u><br><small>MP3, WAV, M4A, OGG, WebM</small></div>
+      <input type="file" id="file" accept="audio/*,video/*" hidden>
+      <div class="row">
+        <button id="rec">Record from mic</button>
+        <button id="live">Live monitor</button>
+      </div>
+      <p class="note" id="micnote">Live monitor plays your changed voice in real time. Use headphones to avoid feedback.</p>
+    </section>
+    <section>
+      <h2>2. Voice settings</h2>
+      <label for="preset">Preset</label>
+      <select id="preset">
+        <option value="5,1.17">Natural female</option>
+        <option value="7,1.22">Young female</option>
+        <option value="4,1.12">Soft / androgynous</option>
+        <option value="9,1.25">High and bright</option>
+        <option value="custom">Custom</option>
+      </select>
+      <label for="pitch">Pitch <span id="pv"></span></label>
+      <input type="range" id="pitch" min="0" max="12" step="0.5" value="5">
+      <label for="formant">Formant (voice body) <span id="fv"></span></label>
+      <input type="range" id="formant" min="1" max="1.4" step="0.01" value="1.17">
+      <p class="note">Pitch sets how high the voice is. Formant sets how small the throat sounds: higher is lighter and more feminine.</p>
+    </section>
+    <section>
+      <h2>3. Listen and save</h2>
+      <progress id="prog" max="1" value="0"></progress>
+      <div class="row">
+        <button id="go" class="main" disabled>Change voice</button>
+      </div>
+      <div class="row">
+        <button id="playA" disabled>Play original</button>
+        <button id="playB" disabled>Play changed</button>
+        <button id="stop" disabled>Stop</button>
+      </div>
+      <div class="row">
+        <button id="save" disabled>Download WAV</button>
+      </div>
+      <p class="note">Tip: speak a little softer and with more rise and fall in your tone; the effect sounds most natural that way.</p>
+    </section>
+  </div>
+</main>
+
+<script>
+{
+const $=i=>document.getElementById(i);
+const N=2048,OS=4;
+
+function makeFFT(n){
+  const rev=new Uint32Array(n),bits=Math.log2(n);
+  for(let i=0;i<n;i++){let r=0;for(let b=0;b<bits;b++)r|=((i>>b)&1)<<(bits-1-b);rev[i]=r}
+  const C=new Float64Array(n/2),S=new Float64Array(n/2);
+  for(let i=0;i<n/2;i++){C[i]=Math.cos(2*Math.PI*i/n);S[i]=Math.sin(2*Math.PI*i/n)}
+  return (re,im,inv)=>{
+    for(let i=0;i<n;i++){const j=rev[i];if(j>i){let t=re[i];re[i]=re[j];re[j]=t;t=im[i];im[i]=im[j];im[j]=t}}
+    for(let size=2;size<=n;size<<=1){
+      const half=size>>1,st=n/size;
+      for(let i=0;i<n;i+=size)for(let j=0;j<half;j++){
+        const c=C[j*st],s=inv?S[j*st]:-S[j*st],a=i+j,b=a+half;
+        const tr=re[b]*c-im[b]*s,ti=re[b]*s+im[b]*c;
+        re[b]=re[a]-tr;im[b]=im[a]-ti;re[a]+=tr;im[a]+=ti;
+      }
+    }
+  };
+}
+
+// Phase-vocoder pitch shifter with spectral-envelope (formant) control
+class Shifter{
+  constructor(sr){
+    const h=N/2+1;
+    this.sr=sr;this.step=N/OS;this.lat=N-this.step;this.rover=this.lat;
+    this.inF=new Float64Array(N);this.outF=new Float64Array(N);this.acc=new Float64Array(2*N);
+    this.last=new Float64Array(h);this.sum=new Float64Array(h);
+    this.aM=new Float64Array(h);this.aF=new Float64Array(h);this.sM=new Float64Array(h);this.sF=new Float64Array(h);
+    this.env=new Float64Array(h);this.cs=new Float64Array(h+1);
+    this.re=new Float64Array(N);this.im=new Float64Array(N);
+    this.win=Float64Array.from({length:N},(_,k)=>.5-.5*Math.cos(2*Math.PI*k/N));
+    this.fft=makeFFT(N);this.pitch=1;this.formant=1;
+    this.W=Math.max(3,Math.round(200/(sr/N)));
+  }
+  process(inp,out){
+    for(let i=0;i<inp.length;i++){
+      this.inF[this.rover]=inp[i];
+      out[i]=this.outF[this.rover-this.lat];
+      if(++this.rover>=N){this.rover=this.lat;this.frame()}
+    }
+  }
+  frame(){
+    const{re,im,win,aM,aF,sM,sF,env,cs,last,sum}=this,h=N/2,fpb=this.sr/N,ex=2*Math.PI*this.step/N,P=Math.PI;
+    for(let k=0;k<N;k++){re[k]=this.inF[k]*win[k];im[k]=0}
+    this.fft(re,im,false);
+    for(let k=0;k<=h;k++){
+      const ph=Math.atan2(im[k],re[k]);
+      let t=ph-last[k];last[k]=ph;t-=k*ex;
+      let q=Math.trunc(t/P);if(q>=0)q+=q&1;else q-=q&1;
+      t-=P*q;t=OS*t/(2*P);
+      aM[k]=2*Math.hypot(re[k],im[k]);aF[k]=(k+t)*fpb;
+    }
+    cs[0]=0;for(let k=0;k<=h;k++)cs[k+1]=cs[k]+aM[k];
+    const W=this.W;
+    for(let k=0;k<=h;k++){const a=Math.max(0,k-W),b=Math.min(h,k+W);env[k]=(cs[b+1]-cs[a])/(b-a+1)+1e-9}
+    sM.fill(0);sF.fill(0);
+    const p=this.pitch,f=this.formant;
+    for(let k=0;k<=h;k++){const j=Math.round(k*p);if(j<=h){sM[j]+=aM[k]/env[k];sF[j]=aF[k]*p}}
+    for(let j=0;j<=h;j++){
+      const x=j/f,i0=Math.floor(x);
+      const e=i0>=h?env[h]:env[i0]+(env[i0+1]-env[i0])*(x-i0);
+      sM[j]*=e;
+    }
+    for(let k=0;k<=h;k++){
+      let t=sF[k]/fpb-k;t=2*P*t/OS+k*ex;sum[k]+=t;
+      re[k]=sM[k]*Math.cos(sum[k]);im[k]=sM[k]*Math.sin(sum[k]);
+    }
+    for(let k=h+1;k<N;k++){re[k]=0;im[k]=0}
+    this.fft(re,im,true);
+    const acc=this.acc,st=this.step;
+    for(let k=0;k<N;k++)acc[k]+=2*win[k]*re[k]/(h*OS);
+    for(let k=0;k<st;k++)this.outF[k]=acc[k];
+    acc.copyWithin(0,st,st+N);acc.fill(0,N);
+    this.inF.copyWithin(0,st);
+  }
+}
+
+let ctx=null,orig=null,done=null,src=null,dl=null,liveOn=null,recState=null;
+try{window.claude?.use?.("downloads").then(d=>dl=d).catch(()=>{})}catch(e){}
+const AC=()=>ctx||(ctx=new (window.AudioContext||window.webkitAudioContext)());
+const status=t=>$("status").textContent=t;
+const settings=()=>({p:2**(+$("pitch").value/12),f:+$("formant").value});
+
+function showVals(){$("pv").textContent="+"+$("pitch").value+" semitones";$("fv").textContent="×"+(+$("formant").value).toFixed(2);if(liveOn){const s=settings();liveOn.sh.pitch=s.p;liveOn.sh.formant=s.f}}
+$("preset").addEventListener("change",e=>{if(e.target.value==="custom")return;const[a,b]=e.target.value.split(",");$("pitch").value=a;$("formant").value=b;showVals()});
+for(const id of["pitch","formant"])$(id).addEventListener("input",()=>{$("preset").value="custom";showVals()});
+showVals();
+
+// waveform picture
+const cv=$("wave");
+function draw(){
+  const w=cv.clientWidth,h=cv.clientHeight,d=devicePixelRatio||1;
+  cv.width=w*d;cv.height=h*d;const g=cv.getContext("2d");g.scale(d,d);g.clearRect(0,0,w,h);
+  const lane=(data,y0,hh,col)=>{g.fillStyle=col;if(!data){g.fillRect(0,y0+hh/2,w,1);return}
+    const per=data.length/w;for(let x=0;x<w;x++){let mn=1,mx=-1;const s=Math.floor(x*per),e=Math.min(data.length,Math.floor((x+1)*per)+1);for(let i=s;i<e;i+=Math.max(1,Math.floor(per/200))){const v=data[i];if(v<mn)mn=v;if(v>mx)mx=v}
+      if(mx<mn)continue;g.fillRect(x,y0+hh/2-mx*hh/2,1,Math.max(1,(mx-mn)*hh/2))}};
+  lane(orig&&orig.data,0,h/2-4,"#ffffff66");
+  lane(done&&done.data,h/2+4,h/2-4,"#ffb703");
+}
+const ro=new ResizeObserver(draw);ro.observe(cv);
+
+async function loadBlob(blob,name){
+  try{
+    status("Reading "+name+"…");
+    const buf=await AC().decodeAudioData(await blob.arrayBuffer());
+    const n=buf.length,data=new Float32Array(n);
+    for(let c=0;c<buf.numberOfChannels;c++){const ch=buf.getChannelData(c);for(let i=0;i<n;i++)data[i]+=ch[i]/buf.numberOfChannels}
+    orig={data,sr:buf.sampleRate,name};done=null;draw();
+    $("go").disabled=false;$("playA").disabled=false;$("playB").disabled=true;$("save").disabled=true;
+    status("Loaded "+name+" ("+(n/buf.sampleRate).toFixed(1)+" s). Press Change voice.");
+  }catch(e){status("Couldn't read that file. Try an MP3 or WAV.")}
+}
+const drop=$("drop");
+drop.addEventListener("click",()=>$("file").click());
+drop.addEventListener("keydown",e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();$("file").click()}});
+$("file").addEventListener("change",e=>{const f=e.target.files[0];if(f)loadBlob(f,f.name)});
+drop.addEventListener("dragover",e=>{e.preventDefault();drop.classList.add("over")});
+drop.addEventListener("dragleave",()=>drop.classList.remove("over"));
+drop.addEventListener("drop",e=>{e.preventDefault();drop.classList.remove("over");const f=e.dataTransfer.files[0];if(f)loadBlob(f,f.name)});
+
+$("go").addEventListener("click",async()=>{
+  if(!orig)return;
+  $("go").disabled=true;stopPlay();
+  const{p,f}=settings(),sh=new Shifter(orig.sr);sh.pitch=p;sh.formant=f;
+  const total=orig.data.length+sh.lat,inp=new Float32Array(total),out=new Float32Array(total);inp.set(orig.data);
+  const chunk=Math.round(orig.sr/2);
+  for(let o=0;o<total;o+=chunk){
+    sh.process(inp.subarray(o,o+chunk),out.subarray(o,o+chunk));
+    $("prog").value=o/total;status("Changing voice… "+Math.round(100*o/total)+"%");
+    await new Promise(r=>setTimeout(r));
+  }
+  const res=out.slice(sh.lat);
+  let pk=0;for(const v of res)pk=Math.max(pk,Math.abs(v));
+  let po=0;for(const v of orig.data)po=Math.max(po,Math.abs(v));
+  const g=pk>0?Math.min(.95,po||.9)/pk:1;for(let i=0;i<res.length;i++)res[i]*=g;
+  done={data:res,sr:orig.sr};$("prog").value=1;draw();
+  $("go").disabled=false;$("playB").disabled=false;$("save").disabled=false;
+  status("Done. Play it, tweak the sliders and press Change voice again, or download.");
+});
+
+function stopPlay(){try{src&&src.stop()}catch(e){}src=null;$("stop").disabled=true}
+function play(a){
+  stopPlay();const c=AC();c.resume();
+  const b=c.createBuffer(1,a.data.length,a.sr);b.getChannelData(0).set(a.data);
+  src=c.createBufferSource();src.buffer=b;src.connect(c.destination);src.onended=()=>{$("stop").disabled=true};src.start();$("stop").disabled=false;
+}
+$("playA").addEventListener("click",()=>orig&&play(orig));
+$("playB").addEventListener("click",()=>done&&play(done));
+$("stop").addEventListener("click",stopPlay);
+
+function wav(a){
+  const n=a.data.length,b=new ArrayBuffer(44+n*2),v=new DataView(b),w=(o,s)=>{for(let i=0;i<s.length;i++)v.setUint8(o+i,s.charCodeAt(i))};
+  w(0,"RIFF");v.setUint32(4,36+n*2,true);w(8,"WAVE");w(12,"fmt ");v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);
+  v.setUint32(24,a.sr,true);v.setUint32(28,a.sr*2,true);v.setUint16(32,2,true);v.setUint16(34,16,true);w(36,"data");v.setUint32(40,n*2,true);
+  for(let i=0;i<n;i++){const s=Math.max(-1,Math.min(1,a.data[i]));v.setInt16(44+i*2,s<0?s*32768:s*32767,true)}
+  return new Blob([b],{type:"audio/wav"});
+}
+$("save").addEventListener("click",async()=>{
+  if(!done)return;
+  const blob=wav(done),name=(orig.name||"voice").replace(/\.[^.]+$/,"")+"-female.wav";
+  if(dl){try{await dl.save({filename:name,data:blob});status("Saved "+name);return}catch(e){}}
+  const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();a.remove();
+  status("Download started: "+name);
+});
+
+const micFail=()=>{$("micnote").textContent="The microphone is blocked in this view. Upload a recording instead, or open the downloadable copy of this page in Chrome or Edge to use the mic.";}
+async function mic(){return navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:true,autoGainControl:true}})}
+
+$("rec").addEventListener("click",async()=>{
+  if(recState){recState.mr.stop();return}
+  try{
+    const stream=await mic(),mr=new MediaRecorder(stream),parts=[];
+    mr.ondataavailable=e=>parts.push(e.data);
+    mr.onstop=()=>{stream.getTracks().forEach(t=>t.stop());recState=null;$("rec").textContent="Record from mic";loadBlob(new Blob(parts,{type:mr.mimeType}),"recording")};
+    mr.start();recState={mr};$("rec").textContent="Stop recording";status("Recording… press Stop recording when done.");
+  }catch(e){micFail()}
+});
+
+$("live").addEventListener("click",async()=>{
+  if(liveOn){liveOn.stream.getTracks().forEach(t=>t.stop());liveOn.node.disconnect();liveOn=null;$("live").textContent="Live monitor";status("Live monitor off.");return}
+  try{
+    const c=AC();await c.resume();
+    const stream=await mic(),s=c.createMediaStreamSource(stream),node=c.createScriptProcessor(2048,1,1),sh=new Shifter(c.sampleRate);
+    const st=settings();sh.pitch=st.p;sh.formant=st.f;
+    node.onaudioprocess=e=>sh.process(e.inputBuffer.getChannelData(0),e.outputBuffer.getChannelData(0));
+    s.connect(node);node.connect(c.destination);
+    liveOn={stream,node,sh};$("live").textContent="Stop live";status("Live: speak into your mic (headphones on). Sliders change it instantly.");
+  }catch(e){micFail()}
+});
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>
