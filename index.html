@@ -76,17 +76,23 @@ progress{width:100%;height:10px;accent-color:var(--band)}
       <h2>2. Voice settings</h2>
       <label for="preset">Preset</label>
       <select id="preset">
-        <option value="5,1.17">Natural female</option>
-        <option value="7,1.22">Young female</option>
-        <option value="4,1.12">Soft / androgynous</option>
-        <option value="9,1.25">High and bright</option>
+        <option value="205,1.12,1.3,0.35,0.3">Natural female</option>
+        <option value="195,1.10,1.25,0.65,0.3">Soft and breathy</option>
+        <option value="230,1.15,1.4,0.35,0.15">Young female</option>
+        <option value="180,1.08,1.15,0.25,0.5">Mature female</option>
         <option value="custom">Custom</option>
       </select>
-      <label for="pitch">Pitch <span id="pv"></span></label>
-      <input type="range" id="pitch" min="0" max="12" step="0.5" value="5">
+      <label for="target">Target pitch <span id="tv"></span></label>
+      <input type="range" id="target" min="160" max="260" step="5" value="205">
       <label for="formant">Formant (voice body) <span id="fv"></span></label>
-      <input type="range" id="formant" min="1" max="1.4" step="0.01" value="1.17">
-      <p class="note">Pitch sets how high the voice is. Formant sets how small the throat sounds: higher is lighter and more feminine.</p>
+      <input type="range" id="formant" min="0.95" max="1.3" step="0.01" value="1.12">
+      <label for="expr">Expression <span id="ev"></span></label>
+      <input type="range" id="expr" min="1" max="1.6" step="0.05" value="1.3">
+      <label for="breath">Breathiness <span id="bv"></span></label>
+      <input type="range" id="breath" min="0" max="1" step="0.05" value="0.35">
+      <label for="warmth">Warmth <span id="wv"></span></label>
+      <input type="range" id="warmth" min="0" max="1" step="0.05" value="0.3">
+      <p class="note">It measures your own pitch and moves it to the target (typical women's voices are 180–230 Hz). Expression widens your up-and-down tone, which women's speech usually has more of. Chipmunk sound? Lower Formant first.</p>
     </section>
     <section>
       <h2>3. Listen and save</h2>
@@ -130,6 +136,25 @@ function makeFFT(n){
   };
 }
 
+// Pitch detector: normalized autocorrelation on a 4x decimated frame. Returns Hz or 0 if unvoiced.
+function detect(fr,sr,dec){
+  const D=4,M=fr.length/D,s2=sr/D;let e=0;
+  for(let i=0;i<M;i++){let a=0;for(let d=0;d<D;d++)a+=fr[i*D+d];dec[i]=a/D;e+=dec[i]*dec[i]}
+  if(e/M<2e-6)return 0;
+  const lo=Math.floor(s2/400),hi=Math.min(Math.floor(s2/65),M-64),r=new Float64Array(hi+2);let best=0;
+  for(let l=lo;l<=hi;l++){let c=0,a=0,b=0;for(let i=0;i<M-l;i++){const x=dec[i],y=dec[i+l];c+=x*y;a+=x*x;b+=y*y}r[l]=c/Math.sqrt(a*b+1e-12);if(r[l]>best)best=r[l]}
+  if(best<0.5)return 0;
+  for(let l=lo+1;l<hi;l++)if(r[l]>=0.88*best&&r[l]>=r[l-1]&&r[l]>=r[l+1]){
+    const d=(r[l-1]-r[l+1])/(2*(r[l-1]-2*r[l]+r[l+1])||1);return s2/(l+(Math.abs(d)<1?d:0));
+  }
+  return 0;
+}
+function medianF0(data,sr){
+  const fr=new Float64Array(N),dec=new Float64Array(N/4),v=[];
+  for(let o=0;o+N<=data.length;o+=N/2){for(let i=0;i<N;i++)fr[i]=data[o+i];const f=detect(fr,sr,dec);if(f)v.push(f)}
+  if(!v.length)return 120;v.sort((a,b)=>a-b);return v[v.length>>1];
+}
+
 // Phase-vocoder pitch shifter with spectral-envelope (formant) control
 class Shifter{
   constructor(sr){
@@ -142,7 +167,8 @@ class Shifter{
     this.re=new Float64Array(N);this.im=new Float64Array(N);
     this.win=Float64Array.from({length:N},(_,k)=>.5-.5*Math.cos(2*Math.PI*k/N));
     this.fft=makeFFT(N);this.pitch=1;this.formant=1;
-    this.W=Math.max(3,Math.round(200/(sr/N)));
+    this.warmth=0;this.target=205;this.expr=1.3;this.breath=0;this.avgLog=null;this.lock=false;this.pS=1.6;this.f0=0;
+    this.dec=new Float64Array(N/4);this.eS=new Float64Array(h);this.W=Math.max(3,Math.round(300/(sr/N)));
   }
   process(inp,out){
     for(let i=0;i<inp.length;i++){
@@ -152,7 +178,15 @@ class Shifter{
     }
   }
   frame(){
-    const{re,im,win,aM,aF,sM,sF,env,cs,last,sum}=this,h=N/2,fpb=this.sr/N,ex=2*Math.PI*this.step/N,P=Math.PI;
+    const{re,im,win,aM,aF,sM,sF,env,cs,last,sum,eS}=this,h=N/2,fpb=this.sr/N,ex=2*Math.PI*this.step/N,P=Math.PI;
+    // track pitch and pick the shift that lands this frame on the target female range
+    const f0=detect(this.inF,this.sr,this.dec);
+    if(f0){
+      const lf=Math.log(f0);
+      if(this.avgLog==null)this.avgLog=lf;else if(!this.lock)this.avgLog+=0.03*(lf-this.avgLog);
+      const t=Math.exp(Math.log(this.target)+this.expr*(lf-this.avgLog));
+      this.pS+=0.35*(Math.min(2.6,Math.max(1,t/f0))-this.pS);this.f0=f0;
+    }
     for(let k=0;k<N;k++){re[k]=this.inF[k]*win[k];im[k]=0}
     this.fft(re,im,false);
     for(let k=0;k<=h;k++){
@@ -162,20 +196,28 @@ class Shifter{
       t-=P*q;t=OS*t/(2*P);
       aM[k]=2*Math.hypot(re[k],im[k]);aF[k]=(k+t)*fpb;
     }
-    cs[0]=0;for(let k=0;k<=h;k++)cs[k+1]=cs[k]+aM[k];
+    // spectral envelope: smooth in the log domain so harmonics don't skew it
+    cs[0]=0;for(let k=0;k<=h;k++)cs[k+1]=cs[k]+Math.log(aM[k]+1e-7);
     const W=this.W;
-    for(let k=0;k<=h;k++){const a=Math.max(0,k-W),b=Math.min(h,k+W);env[k]=(cs[b+1]-cs[a])/(b-a+1)+1e-9}
+    for(let k=0;k<=h;k++){const a=Math.max(0,k-W),b=Math.min(h,k+W);env[k]=Math.exp((cs[b+1]-cs[a])/(b-a+1))}
     sM.fill(0);sF.fill(0);
-    const p=this.pitch,f=this.formant;
-    for(let k=0;k<=h;k++){const j=Math.round(k*p);if(j<=h){sM[j]+=aM[k]/env[k];sF[j]=aF[k]*p}}
+    const p=this.pS,f=this.formant,wm=this.warmth||0,br=this.breath||0;
+    for(let k=0;k<=h;k++){const j=Math.round(k*p);if(j<=h){const m=aM[k]/env[k];if(m>sM[j]){sM[j]=m;sF[j]=aF[k]*p}}}
     for(let j=0;j<=h;j++){
-      const x=j/f,i0=Math.floor(x);
+      // formant shift fades out above ~4 kHz so "s" sounds don't go tinny
+      const hz=j*fpb,ff=hz<4000?f:1+(f-1)*Math.max(0,1-(hz-4000)/3000);
+      const x=j/ff,i0=Math.floor(x);
       const e=i0>=h?env[h]:env[i0]+(env[i0+1]-env[i0])*(x-i0);
-      sM[j]*=e;
+      // warmth: gentle body boost from 150-700 Hz
+      const body=hz<150?hz/150:hz<700?1:Math.max(0,1-(hz-700)/500);
+      sM[j]*=e*(1+wm*0.9*body);eS[j]=e;
     }
     for(let k=0;k<=h;k++){
       let t=sF[k]/fpb-k;t=2*P*t/OS+k*ex;sum[k]+=t;
       re[k]=sM[k]*Math.cos(sum[k]);im[k]=sM[k]*Math.sin(sum[k]);
+      // breathiness: soft air noise shaped like the voice, above ~1.5 kHz
+      const hz=k*fpb;
+      if(br>0&&hz>1500){const a=br*0.45*eS[k]*Math.min(1,(hz-1500)/2000),q=Math.random()*2*P;re[k]+=a*Math.cos(q);im[k]+=a*Math.sin(q)}
     }
     for(let k=h+1;k<N;k++){re[k]=0;im[k]=0}
     this.fft(re,im,true);
@@ -191,11 +233,14 @@ let ctx=null,orig=null,done=null,src=null,dl=null,liveOn=null,recState=null;
 try{window.claude?.use?.("downloads").then(d=>dl=d).catch(()=>{})}catch(e){}
 const AC=()=>ctx||(ctx=new (window.AudioContext||window.webkitAudioContext)());
 const status=t=>$("status").textContent=t;
-const settings=()=>({p:2**(+$("pitch").value/12),f:+$("formant").value});
+const IDS=["target","formant","expr","breath","warmth"];
+const settings=()=>Object.fromEntries(IDS.map(i=>[i,+$(i).value]));
+const apply=(sh,s)=>{for(const k of IDS)sh[k]=s[k]};
+const pct=i=>Math.round(100*$(i).value)+"%";
 
-function showVals(){$("pv").textContent="+"+$("pitch").value+" semitones";$("fv").textContent="×"+(+$("formant").value).toFixed(2);if(liveOn){const s=settings();liveOn.sh.pitch=s.p;liveOn.sh.formant=s.f}}
-$("preset").addEventListener("change",e=>{if(e.target.value==="custom")return;const[a,b]=e.target.value.split(",");$("pitch").value=a;$("formant").value=b;showVals()});
-for(const id of["pitch","formant"])$(id).addEventListener("input",()=>{$("preset").value="custom";showVals()});
+function showVals(){$("tv").textContent=$("target").value+" Hz";$("fv").textContent="×"+(+$("formant").value).toFixed(2);$("ev").textContent="×"+(+$("expr").value).toFixed(2);$("bv").textContent=pct("breath");$("wv").textContent=pct("warmth");if(liveOn)apply(liveOn.sh,settings())}
+$("preset").addEventListener("change",e=>{if(e.target.value==="custom")return;e.target.value.split(",").forEach((v,i)=>$(IDS[i]).value=v);showVals()});
+for(const id of IDS)$(id).addEventListener("input",()=>{$("preset").value="custom";showVals()});
 showVals();
 
 // waveform picture
@@ -233,7 +278,9 @@ drop.addEventListener("drop",e=>{e.preventDefault();drop.classList.remove("over"
 $("go").addEventListener("click",async()=>{
   if(!orig)return;
   $("go").disabled=true;stopPlay();
-  const{p,f}=settings(),sh=new Shifter(orig.sr);sh.pitch=p;sh.formant=f;
+  const sh=new Shifter(orig.sr);apply(sh,settings());
+  const med=medianF0(orig.data,orig.sr);sh.avgLog=Math.log(med);sh.lock=true;sh.pS=Math.min(2.6,Math.max(1,sh.target/med));
+  const note="Your voice: about "+Math.round(med)+" Hz → "+sh.target+" Hz. ";
   const total=orig.data.length+sh.lat,inp=new Float32Array(total),out=new Float32Array(total);inp.set(orig.data);
   const chunk=Math.round(orig.sr/2);
   for(let o=0;o<total;o+=chunk){
@@ -247,7 +294,7 @@ $("go").addEventListener("click",async()=>{
   const g=pk>0?Math.min(.95,po||.9)/pk:1;for(let i=0;i<res.length;i++)res[i]*=g;
   done={data:res,sr:orig.sr};$("prog").value=1;draw();
   $("go").disabled=false;$("playB").disabled=false;$("save").disabled=false;
-  status("Done. Play it, tweak the sliders and press Change voice again, or download.");
+  status(note+"Done. Play it, tweak the sliders and press Change voice again, or download.");
 });
 
 function stopPlay(){try{src&&src.stop()}catch(e){}src=null;$("stop").disabled=true}
@@ -289,14 +336,15 @@ $("rec").addEventListener("click",async()=>{
 });
 
 $("live").addEventListener("click",async()=>{
-  if(liveOn){liveOn.stream.getTracks().forEach(t=>t.stop());liveOn.node.disconnect();liveOn=null;$("live").textContent="Live monitor";status("Live monitor off.");return}
+  if(liveOn){clearInterval(liveOn.tick);liveOn.stream.getTracks().forEach(t=>t.stop());liveOn.node.disconnect();liveOn=null;$("live").textContent="Live monitor";status("Live monitor off.");return}
   try{
     const c=AC();await c.resume();
     const stream=await mic(),s=c.createMediaStreamSource(stream),node=c.createScriptProcessor(2048,1,1),sh=new Shifter(c.sampleRate);
-    const st=settings();sh.pitch=st.p;sh.formant=st.f;
+    apply(sh,settings());
     node.onaudioprocess=e=>sh.process(e.inputBuffer.getChannelData(0),e.outputBuffer.getChannelData(0));
     s.connect(node);node.connect(c.destination);
-    liveOn={stream,node,sh};$("live").textContent="Stop live";status("Live: speak into your mic (headphones on). Sliders change it instantly.");
+    const tick=setInterval(()=>{if(sh.avgLog!=null)status("Live: your voice ≈ "+Math.round(Math.exp(sh.avgLog))+" Hz → "+sh.target+" Hz. Sliders change it instantly.")},1000);
+    liveOn={stream,node,sh,tick};$("live").textContent="Stop live";status("Live: start talking (headphones on). It tunes to your voice in a few seconds.");
   }catch(e){micFail()}
 });
 }
